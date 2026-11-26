@@ -334,6 +334,62 @@ fn variables_import_caps_the_file_it_reads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn design_tokens_import_one_mode_per_file() {
+    let dir = std::env::temp_dir().join(format!("figcraft-vars-dtcg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tokens = |bg: [f64; 3], gap: f64| {
+        json!({
+            "color": {"$type": "color",
+                "bg": {"$value": {"colorSpace": "srgb", "components": bg, "alpha": 1}},
+                "surface": {"$value": "{color.bg}"}},
+            "space": {"gap": {"$type": "dimension", "$value": {"value": gap, "unit": "px"}}},
+            "shadow": {"$type": "shadow", "$value": {"color": "#000", "offsetX": "0px", "offsetY": "1px", "blur": "2px", "spread": "0px"}}
+        })
+    };
+    let light = dir.join("Brand.Light.tokens.json");
+    let dark = dir.join("Brand.Dark.tokens.json");
+    std::fs::write(&light, tokens([1.0, 1.0, 1.0], 8.0).to_string()).unwrap();
+    std::fs::write(&dark, tokens([0.0, 0.0, 0.0], 12.0).to_string()).unwrap();
+
+    let mut s = Session::new();
+    let r = ex(&mut s, "variable.import", json!({"variables": light.to_string_lossy()}));
+    assert_eq!((r["collections"].as_u64(), r["variables"].as_u64()), (Some(1), Some(3)), "{r}");
+    assert!(r["warnings"].to_string().contains("`shadow`"), "{r}");
+    // The second file fills the same collection's second mode.
+    let r = ex(&mut s, "variable.import", json!({"variables": dark.to_string_lossy()}));
+    assert_eq!((r["collections"].as_u64(), r["variables"].as_u64(), r["updated"].as_u64()), (Some(0), Some(0), Some(3)), "{r}");
+
+    let doc = s.doc().unwrap();
+    let brand = doc.variables.collections.iter().find(|c| c.name == "Brand").unwrap();
+    let modes: Vec<&str> = brand.modes.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(modes, ["Light", "Dark"]);
+    let (l, d) = (brand.modes[0].id.clone(), brand.modes[1].id.clone());
+    let cid = brand.id.clone();
+    let bg = var(&s, &cid, "color/bg");
+    assert_eq!((hex(bg.values.get(&l)), hex(bg.values.get(&d))), ("FFFFFF".to_string(), "000000".to_string()));
+    let gap = var(&s, &cid, "space/gap");
+    assert_eq!((gap.values.get(&l), gap.values.get(&d)), (Some(&VariableValue::Number(8.0)), Some(&VariableValue::Number(12.0))));
+    let bg_id = bg.id.clone();
+    let surface = var(&s, &cid, "color/surface");
+    assert!(surface.values.values().all(|v| *v == VariableValue::Alias(bg_id.clone())), "{surface:?}");
+    healthy(&s);
+
+    // Collection and mode given outright; JSON text with no file name falls back to the defaults.
+    let mut t = Session::new();
+    ex(&mut t, "variable.import", json!({"variables": tokens([1.0, 0.0, 0.0], 4.0), "collection": "Theme", "mode": "High contrast"}));
+    ex(&mut t, "variable.import", json!({"variables": tokens([0.0, 1.0, 0.0], 4.0).to_string()}));
+    let names: Vec<(String, Vec<String>)> =
+        t.doc().unwrap().variables.collections.iter().map(|c| (c.name.clone(), c.modes.iter().map(|m| m.name.clone()).collect())).collect();
+    assert_eq!(names, [("Theme".to_string(), vec!["High contrast".to_string()]), ("Tokens".to_string(), vec!["Mode 1".to_string()])]);
+    // Neither format: refused, nothing changes.
+    let before = t.doc().unwrap().variables.clone();
+    let e = t.execute("variable.import", &json!({"variables": {"just": {"data": 1}}})).unwrap_err().to_string();
+    assert!(e.contains("design tokens"), "{e}");
+    assert_eq!(t.doc().unwrap().variables, before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A rectangle filled with a three-stop linear gradient, and colour variables `brand` and `ink`.
 fn gradient_rect(s: &mut Session) -> NodeId {
     let r = idv(&ex(s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 40, "height": 40})));

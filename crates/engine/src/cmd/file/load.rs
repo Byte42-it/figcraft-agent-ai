@@ -759,6 +759,15 @@ pub(super) fn sibling_variables(_path: &str) -> Option<Value> {
 
 /// The local variables JSON a command passes as `variables`: an object, JSON text or a file path.
 pub(crate) fn variables_param(cmd: &str, p: &Value) -> Result<Option<Value>> {
+    let Some(v) = variables_json(cmd, p)? else { return Ok(None) };
+    if !figcraft_format::rest::is_variables_json(&v) {
+        return Err(bad(cmd, "variables: expected the local variables JSON (`meta.variableCollections` and `meta.variables`)"));
+    }
+    Ok(Some(v))
+}
+
+/// The JSON a command passes as `variables` (an object, JSON text or a file path), whatever its shape.
+pub(crate) fn variables_json(cmd: &str, p: &Value) -> Result<Option<Value>> {
     let parse = |text: &[u8]| serde_json::from_slice::<Value>(text).map_err(|e| bad(cmd, format!("variables: {e}")));
     let v = match get(p, "variables") {
         None | Some(Value::Null) => return Ok(None),
@@ -771,9 +780,6 @@ pub(crate) fn variables_param(cmd: &str, p: &Value) -> Result<Option<Value>> {
         Some(Value::String(path)) => parse(&read(path)?)?,
         Some(_) => return Err(bad(cmd, "variables: the local variables JSON (an object, JSON text or a path)")),
     };
-    if !figcraft_format::rest::is_variables_json(&v) {
-        return Err(bad(cmd, "variables: expected the local variables JSON (`meta.variableCollections` and `meta.variables`)"));
-    }
     Ok(Some(v))
 }
 

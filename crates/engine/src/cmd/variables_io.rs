@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "variable.import",
             "Import variables",
-            "{variables (the local variables JSON, as variable.export writes it: an object, JSON text or a path to a regular file of at most 256 MiB; `variableCollections` and `variables` under `meta` or at the top level)}  collections join this file's collection of the same name (values by mode name; new modes and variables are added, a variable of another type is skipped), others are added  → {collections (added), variables (added), updated, warnings (also when it holds no variables, or fewer than its collections list)}",
+            "{variables (an object, JSON text or a path to a regular file of at most 256 MiB: the local variables JSON, as variable.export writes it, with `variableCollections` and `variables` under `meta` or at the top level; or W3C design tokens (DTCG, a `.tokens.json` file: one collection mode, tokens named by their group path with `/`, colours, numbers, px/rem dimensions, durations, font weights and families, strings, booleans and `{group.token}` aliases within the file; composite tokens are skipped)), collection? (design tokens only: the collection they fill; default from a path named `Collection.Mode.tokens.json`, else `Tokens`), mode? (design tokens only: the mode they fill; default from that file name, else `Mode 1`)}  collections join this file's collection of the same name (values by mode name; new modes and variables are added, a variable of another type is skipped), others are added; a second mode's tokens file adds that mode  → {collections (added), variables (added), updated, warnings (also when it holds no variables, or fewer than its collections list)}",
             true,
             import
         ),
@@ -253,11 +253,37 @@ fn dart(vars: &Variables, colls: &[&Collection]) -> String {
     out
 }
 
+/// The collection and mode a design tokens import fills: `collection` and `mode`, else the name of
+/// the file `variables` is a path to (`Collection.Mode.tokens.json`), else `Tokens` and `Mode 1`.
+fn token_names(p: &Value) -> (String, String) {
+    let file = get(p, "variables")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .map(|n| figcraft_format::dtcg::names_from_file(&n.to_string_lossy()))
+        .unwrap_or_default();
+    let param = |key: &str| get(p, key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    (param("collection").or(file.0).unwrap_or_else(|| "Tokens".into()), param("mode").or(file.1).unwrap_or_else(|| "Mode 1".into()))
+}
+
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "variable.import";
-    let v =
-        super::file::variables_param(cmd, p)?.ok_or_else(|| bad(cmd, "`variables` (the variables JSON: an object, JSON text or a path) required"))?;
-    let (src, mut warnings) = figcraft_format::rest::read_variables(&v).ok_or_else(|| bad(cmd, "not a variables JSON"))?;
+    let v = super::file::variables_json(cmd, p)?
+        .ok_or_else(|| bad(cmd, "`variables` (the variables JSON or design tokens: an object, JSON text or a path) required"))?;
+    let read = if figcraft_format::rest::is_variables_json(&v) {
+        figcraft_format::rest::read_variables(&v)
+    } else if figcraft_format::dtcg::is_tokens(&v) {
+        let (collection, mode) = token_names(p);
+        figcraft_format::dtcg::read_tokens(&v, &collection, &mode)
+    } else {
+        None
+    };
+    let (src, mut warnings) = read.ok_or_else(|| {
+        bad(
+            cmd,
+            "variables: expected the local variables JSON (`meta.variableCollections` and `meta.variables`) or design tokens (a `.tokens.json` file: tokens with `$value`)",
+        )
+    })?;
     let doc = s.doc_mut()?;
     // Imported collection → (this file's collection, imported mode → its mode).
     let mut colls: BTreeMap<CollectionId, (CollectionId, BTreeMap<ModeId, ModeId>)> = BTreeMap::new();
