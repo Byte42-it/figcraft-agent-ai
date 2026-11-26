@@ -3,6 +3,9 @@
 //! backend queues control-channel methods for the UI thread exactly like `--control` and
 //! `figcraft-cli mcp --attach` do, so an agent sees and changes what the user sees.
 
+use std::sync::Arc;
+
+use figcraft_engine::events::EventLog;
 use figcraft_mcp::{Backend, HttpServer};
 use figcraft_ui_egui::McpServer;
 use serde_json::{Value, json};
@@ -13,11 +16,17 @@ use crate::control_server::{self, CtxSlot, Queue, TIMEOUT};
 struct InApp {
     queue: Queue,
     ctx: CtxSlot,
+    /// The session's change log: `events.poll` (`wait_for_changes`) reads it here, as the control
+    /// channel does, since the UI thread doesn't answer it.
+    events: Arc<EventLog>,
     next_id: u64,
 }
 
 impl Backend for InApp {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if method == "events.poll" {
+            return control_server::event_poll(&self.events, &params);
+        }
         self.next_id += 1;
         control_server::call(&self.queue, &self.ctx, json!(format!("mcp-{}", self.next_id)), method.to_string(), params, TIMEOUT)
     }
@@ -35,6 +44,7 @@ impl Backend for InApp {
 pub struct McpHost {
     queue: Queue,
     ctx: CtxSlot,
+    events: Arc<EventLog>,
     server: Option<HttpServer>,
     /// The port it last ran on: started again, it takes the same one if it is free, so agents set
     /// up for it keep working.
@@ -43,8 +53,8 @@ pub struct McpHost {
 }
 
 impl McpHost {
-    pub fn new(queue: Queue, ctx: CtxSlot) -> Self {
-        Self { queue, ctx, server: None, last_port: 0, failed: None }
+    pub fn new(queue: Queue, ctx: CtxSlot, events: Arc<EventLog>) -> Self {
+        Self { queue, ctx, events, server: None, last_port: 0, failed: None }
     }
 
     pub fn state(&self) -> McpServer {
@@ -67,8 +77,8 @@ impl McpHost {
             return self.state();
         }
         let start = |port: u16| {
-            let (queue, ctx) = (self.queue.clone(), self.ctx.clone());
-            HttpServer::start(port, move || Box::new(InApp { queue, ctx, next_id: 0 }))
+            let (queue, ctx, events) = (self.queue.clone(), self.ctx.clone(), self.events.clone());
+            HttpServer::start(port, move || Box::new(InApp { queue, ctx, events: events.clone(), next_id: 0 }))
         };
         let started = match self.last_port {
             0 => start(0),
