@@ -31,7 +31,6 @@ mod control_server;
 mod gamepad;
 mod graphics;
 mod launch_profile;
-mod mcp_host;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
@@ -359,11 +358,8 @@ fn main() -> eframe::Result {
     let recovery_root = services::config_dir().map(|d| d.join("Recovery"));
     // The preferences first: they hold the online files a recovered document may be one of.
     let recovery = recovery::Shared::default();
-    let mut svc = services::Desktop::load(recovery.clone());
+    let svc = services::Desktop::load(recovery.clone());
     svc.follow_system_dark(wake(&ctx_slot));
-    // The control channel's queue: `--control` and the MCP panel's server both feed it.
-    let queue: Arc<Mutex<Vec<ControlRequest>>> = Arc::new(Mutex::new(Vec::new()));
-    svc.mcp = Some(mcp_host::McpHost::new(queue.clone(), ctx_slot.clone(), session.events.clone()));
     if let Some(prefs) = svc.prefs.clone() {
         session.prefs = prefs;
     }
@@ -408,6 +404,7 @@ fn main() -> eframe::Result {
     if let Some(link) = &args.join {
         figcraft_ui_egui::live::open_invite(&mut fig, link);
     }
+    let queue: Arc<Mutex<Vec<ControlRequest>>> = Arc::new(Mutex::new(Vec::new()));
     if let Some(p) = port {
         control_server::start(p, graphics::port_wait(), queue.clone(), ctx_slot.clone(), fig.session.events.clone());
     }

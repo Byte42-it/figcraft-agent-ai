@@ -10,13 +10,13 @@ use figcraft_engine::events::{self, EventLog};
 use figcraft_ui_egui::{ControlReply, ControlRequest, RequestGate, RequestState};
 use serde_json::{Value, json};
 
-pub type Queue = Arc<Mutex<Vec<ControlRequest>>>;
-pub type CtxSlot = Arc<Mutex<Option<egui::Context>>>;
+type Queue = Arc<Mutex<Vec<ControlRequest>>>;
+type CtxSlot = Arc<Mutex<Option<egui::Context>>>;
 
 const MAX_LINE: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_QUEUED_REQUESTS: usize = 8;
-pub const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a request's `timeoutMs` can make it wait: a client can raise the wait, never lift it.
 const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long the accepting thread waits after a failed accept. Accepting can keep failing, for
@@ -195,9 +195,27 @@ fn serve_with_events(mut out: TcpStream, queue: Queue, ctx: CtxSlot, events: Arc
                     continue;
                 }
                 let waits = request_timeout(&v, timeout);
-                match call(&queue, &ctx, id.clone(), method, params, waits) {
-                    Ok(res) => json!({"id": id, "ok": true, "result": res}),
-                    Err(e) => json!({"id": id, "ok": false, "error": e}),
+                let (tx, rx) = std::sync::mpsc::channel();
+                let gate = RequestGate::new();
+                let mut pending = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.retain(|request| !request.is_cancelled());
+                if pending.len() >= MAX_QUEUED_REQUESTS {
+                    drop(pending);
+                    writeln!(out, "{}", json!({"id": id, "ok": false, "error": "control request queue is full"}))?;
+                    continue;
+                }
+                let needs_frame = matches!(method.as_str(), "ui.screenshot" | "ui.input");
+                pending.push(ControlRequest { id: id.clone(), method, params, reply: tx, state: gate.clone() });
+                drop(pending);
+                if let Some(c) = ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+                    c.request_repaint();
+                }
+                match wait_for_reply(&rx, &gate, waits) {
+                    Ok(r) => match r.result {
+                        Ok(res) => json!({"id": r.id, "ok": true, "result": res}),
+                        Err(e) => json!({"id": r.id, "ok": false, "error": e}),
+                    },
+                    Err(failure) => json!({"id": id, "ok": false, "error": timeout_message(&failure, needs_frame, waits)}),
                 }
             }
             Err(e) => {
@@ -213,31 +231,8 @@ fn serve_with_events(mut out: TcpStream, queue: Queue, ctx: CtxSlot, events: Arc
     Ok(())
 }
 
-/// Queue one control method for the UI thread and wait up to `timeout` for its answer (`Err`: the
-/// error message). The control channel and the in-app MCP server ([`crate::mcp_host`]) both come
-/// through here.
-pub fn call(queue: &Queue, ctx: &CtxSlot, id: Value, method: String, params: Value, timeout: Duration) -> Result<Value, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let gate = RequestGate::new();
-    let mut pending = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    pending.retain(|request| !request.is_cancelled());
-    if pending.len() >= MAX_QUEUED_REQUESTS {
-        return Err("control request queue is full".into());
-    }
-    let needs_frame = matches!(method.as_str(), "ui.screenshot" | "ui.input");
-    pending.push(ControlRequest { id, method, params, reply: tx, state: gate.clone() });
-    drop(pending);
-    if let Some(c) = ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-        c.request_repaint();
-    }
-    match wait_for_reply(&rx, &gate, timeout) {
-        Ok(r) => r.result,
-        Err(failure) => Err(timeout_message(&failure, needs_frame, timeout)),
-    }
-}
-
 /// `events.poll {after?, timeoutMs?, topics?, limit?}`: read the shared log, waiting up to 25 s.
-pub fn event_poll(log: &EventLog, params: &Value) -> Result<Value, String> {
+fn event_poll(log: &EventLog, params: &Value) -> Result<Value, String> {
     let after = params.get("after").and_then(Value::as_u64).unwrap_or(0);
     let timeout = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(20_000).min(25_000);
     let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 1000) as usize;

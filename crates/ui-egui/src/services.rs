@@ -91,30 +91,6 @@ pub trait Services {
     /// Ask for them (the browser asks the person): they join the font list by name, each read when
     /// text uses it.
     fn ask_for_local_fonts(&mut self) {}
-    /// The local MCP server AI agents design through (the left sidebar's MCP panel): its state
-    /// now. Platforms without one (the browser, tests) say [`McpServer::Unavailable`].
-    fn mcp_server(&self) -> McpServer {
-        McpServer::Unavailable
-    }
-    /// Start (`true`) or stop the MCP server; returns its new state.
-    fn set_mcp_server(&mut self, _on: bool) -> McpServer {
-        McpServer::Unavailable
-    }
-}
-
-/// The local MCP server's state ([`Services::mcp_server`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum McpServer {
-    /// This platform can't run one (the browser).
-    Unavailable,
-    Stopped,
-    /// Listening on `http://127.0.0.1:{port}`; `requests` MCP messages answered so far.
-    Running {
-        port: u16,
-        requests: usize,
-    },
-    /// It couldn't start: why.
-    Failed(String),
 }
 
 pub type DialogFuture = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;

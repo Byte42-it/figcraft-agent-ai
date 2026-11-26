@@ -9,8 +9,6 @@ pub enum RightTab {
 pub enum LeftTab {
     File,
     Assets,
-    /// The MCP server AI agents connect to.
-    Mcp,
 }
 
 /// The window's title bar.

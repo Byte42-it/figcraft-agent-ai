@@ -239,8 +239,6 @@ icons! {
     Vote,
     /// A measurement: a dimension line with arrowheads between two end ticks.
     Measure,
-    /// The MCP server AI agents connect to: a plug with two prongs and its cable.
-    Mcp,
 }
 
 /// Points along a circular arc from angle `a0` to `a1` (radians, y down: increasing is clockwise).
